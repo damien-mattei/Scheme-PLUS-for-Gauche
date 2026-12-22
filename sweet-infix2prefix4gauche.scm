@@ -50,7 +50,7 @@
 
 
 (define version "3.4") ; the version of SRFI 110 for Racket that this parser follows
-(define scheme+-version "23.0")
+(define scheme+-version "23.1")
 
 (define stderr (current-error-port))
 (define stdout (current-output-port))
