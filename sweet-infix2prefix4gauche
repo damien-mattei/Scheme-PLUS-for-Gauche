@@ -1,0 +1,6 @@
+#!/bin/bash
+# The parser of Scheme+ for Gauche : sweet-infix2prefix4gauche [--verbose] program-sweet+.scm > program.scm
+# It runs sweet-infix2prefix4gauche.scm with the gosh of the last make (.gosh) , or the one of $GOSH
+D=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+G=${GOSH:-$(cat "$D/.gosh" 2>/dev/null)}
+exec "${G:-gosh}" -r7 -I "$D" "$D/sweet-infix2prefix4gauche.scm" "$@" < /dev/null
