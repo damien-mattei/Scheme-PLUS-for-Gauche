@@ -125,7 +125,7 @@
 		   (cons `(import ,@more) annotated)))))
 	(else
 	 (remove-types-and-annotation-markers forms))))
-  (if no-final? (converted) (map walk-bodies (imports-without-scheme+-names (converted)))))
+  (if no-final? (converted) (map direct-loops (map walk-bodies (imports-without-scheme+-names (converted))))))
 
 
 ;; Gauche keeps the last binding of a name given by two imports with two values , and (Scheme+) gives its own define , if ,
@@ -323,6 +323,166 @@
 		 ((and (eq? h 'guard) (>= (length x) 2) (pair? (cadr x)) (list? (cadr x)))
 		  (with-body (cons* h (cons (car (cadr x)) (clauses-bodies (cdr (cadr x)))) (cddr x)) 2))
 		 (else x))))))
+
+;; ---------- the loops of the annotation (SRFI-105/loops.sld)
+;; A loop with arguments assigns its variables when it ends : Gauche puts a variable assigned in a box , and Syracuse is 10 %
+;; slower than the same loop written in Scheme. After the pass of the bodies ,
+;;   (let* ((len 0)) (let $loop$ (($k$ k) ($len$ len)) (if test ($loop$ ...) (begin (set! k $k$) (set! len $len$)))) rest ...)
+;; is written , when k is not used after the loop ,
+;;   (let* ((len 0)) (let ((len (let $loop$ (($k$ k) ($len$ len)) (if test ($loop$ ...) $len$)))) rest ...))
+;; - without-dead-stores : an assignment to a variable that is used nowhere else in its scope is taken away (one is always kept) ;
+;; - direct-body : a loop with one assignment gives its value , and rest is in the scope of the new variable ;
+;; - direct-turn : (let (($k$ e)) ($loop$ $k$ ...)) is written ($loop$ e ...).
+;; A name is counted wherever it is in the scope (in an inner scope and in a quote too) : in doubt the assignment is kept.
+
+(define (count-symbol v x)
+  (cond ((symbol? x) (if (eq? x v) 1 0))
+	((pair? x) (+ (count-symbol v (car x)) (count-symbol v (cdr x))))
+	((vector? x) (count-symbol v (vector->list x)))
+	(else 0)))
+
+(define (loop-name? x) (and (symbol? x) (string-prefix? "$loop$" (symbol->string x)))) ; a name in no program (fresh)
+
+(define (store? x) (and (list? x) (= (length x) 3) (eq? (car x) 'set!) (symbol? (cadr x)) (symbol? (caddr x))))
+
+;; the assignments at the end of a loop (let $loop$ bindings (if test turn end)) , or #f
+(define (loop-stores x)
+  (and (list? x) (= (length x) 4) (eq? (car x) 'let) (loop-name? (cadr x))
+       (let ((body (cadddr x)))
+	 (and (list? body) (= (length body) 4) (eq? (car body) 'if)
+	      (let ((end (cadddr body)))
+		(cond ((store? end) (list end))
+		      ((and (list? end) (pair? (cdr end)) (eq? (car end) 'begin) (every store? (cdr end))) (cdr end))
+		      (else #f)))))))
+
+(define (loop-with-end x end)
+  (let ((body (cadddr x)))
+    (list 'let (cadr x) (caddr x) (list 'if (cadr body) (caddr body) end))))
+
+;; the names bound by the form x , their scope as a list of forms (body : what follows the i first elements) ; a let* : its
+;; bindings after the one of the name are in the scope too
+(define (binder x) ; (names . i) , or #f
+  (let ((h (car x)) (n (length x)))
+    (cond ((and (memq h '(define define* def defun define+)) (>= n 3) (pair? (cadr x))) (cons (formals->names (cdr (cadr x))) 2))
+	  ((and (memq h '(lambda λ lambda+ lambda*)) (>= n 3)) (cons (formals->names (cadr x)) 2))
+	  ((and (memq h '(let let*)) (>= n 3) (list? (cadr x)) (every (lambda (b) (and (list? b) (= (length b) 2) (symbol? (car b)))) (cadr x)))
+	   (cons (map car (cadr x)) 2))
+	  ((and (eq? h 'let) (>= n 4) (symbol? (cadr x)) (list? (caddr x)) (every (lambda (b) (and (list? b) (= (length b) 2))) (caddr x)))
+	   (cons (map car (caddr x)) 3))
+	  (else #f))))
+(define (bindings-after v x) ; of a let*
+  (if (and (eq? (car x) 'let*) (list? (cadr x))) (let ((l (assq v (cadr x)))) (cdr (member l (cadr x)))) '()))
+(define (bound-once? v names) (= 1 (length (filter (lambda (n) (eq? n v)) names))))
+
+;; the body without the assignment of v at the end of a loop that runs once for each v , when v is only in the bindings of this loop
+(define (drop-store v body after)
+  (define total (count-symbol v (cons after body)))
+  (define (search-body l) ; the new list , or #f
+    (cond ((null? l) #f)
+	  ((search (car l)) => (lambda (y) (cons y (cdr l))))
+	  (else (let ((r (search-body (cdr l)))) (and r (cons (car l) r))))))
+  (define (search x)
+    (and (list? x) (pair? x)
+	 (let ((stores (loop-stores x)))
+	   (cond (stores
+		  (let ((kept (filter (lambda (s) (not (eq? (cadr s) v))) stores)))
+		    (and (pair? kept) (= (length kept) (- (length stores) 1))
+			 (= total (+ 1 (count-symbol v (caddr x))))
+			 (every (lambda (b) (or (eq? (cadr b) v) (= 0 (count-symbol v b)))) (caddr x))
+			 (loop-with-end x (if (null? (cdr kept)) (car kept) (cons 'begin kept))))))
+		 ((and (memq (car x) '(let let*)) (pair? (cdr x)) (list? (cadr x)))
+		  (let ((l (search-body (cddr x)))) (and l (cons* (car x) (cadr x) l))))
+		 ((eq? (car x) 'begin) (let ((l (search-body (cdr x)))) (and l (cons 'begin l))))
+		 (else #f)))))
+  (or (search-body body) body))
+
+(define (without-dead-stores x)
+  (cond ((or (not (list? x)) (null? x) (memq (car x) not-walked)) x)
+	(else
+	 (let* ((b (binder x))
+		(x (if b
+		       (let drop ((names (car b)) (body (list-tail x (cdr b))))
+			 (cond ((null? names) (append (list-head x (cdr b)) body))
+			       ((bound-once? (car names) (car b)) (drop (cdr names) (drop-store (car names) body (bindings-after (car names) x))))
+			       (else (drop (cdr names) body))))
+		       x)))
+	   (map without-dead-stores x)))))
+
+;; the body of the scope of names : the first loop with one assignment , of one of the names , that is not used before it
+(define (direct-body names body x)
+  (let loop ((l body) (before '()))
+    (if (or (null? l) (null? (cdr l)))
+	body
+	(let* ((stores (loop-stores (car l))) (v (and stores (null? (cdr stores)) (cadr (car stores)))) (rest (cdr l)))
+	  (if (and v (memq v names) (bound-once? v names)
+		   (= 0 (count-symbol v before)) (= 0 (count-symbol v (bindings-after v x)))
+		   (= 2 (count-symbol v (car l))) (any (lambda (b) (eq? (cadr b) v)) (caddr (car l))) ; its first value , its assignment
+		   (not (any definition? rest)))
+	      (let ((new (loop-with-end (car l) (caddr (car stores)))))
+		(append (reverse before)
+			(list (if (equal? rest (list v))
+				  new
+				  `(let ((,v ,new)) ,@(direct-body (list v) rest '(let ())))))))
+	      (loop rest (cons (car l) before)))))))
+
+;; is the variable v assigned nowhere in the forms of its scope ? : it is only an operand of a known operation , a value of a let
+;; or of a loop , a branch of an if ; anywhere else (set! , <- , the call of an unknown procedure or macro ...) : in doubt #f
+(define (operation? h)
+  (and (symbol? h)
+       (or (memq h '(+ - * / < > <= >= = min max if begin))
+	   (loop-name? h)
+	   (let ((s (symbol->string h)))
+	     (or (string-prefix? "flo:" s) (string-prefix? "int:" s) (string-prefix? "$bracket-apply" s))))))
+(define (never-assigned? v forms)
+  (define (value? x) (or (eq? x v) (ok? x)))
+  (define (ok? x)
+    (cond ((eq? x v) #f)
+	  ((not (pair? x)) #t)
+	  ((not (list? x)) (= 0 (count-symbol v x)))
+	  ((eq? (car x) 'quote) #t)
+	  ((binder x)
+	   => (lambda (b)
+		(and (or (not (memq (car x) '(let let*)))
+			 (every (lambda (l) (value? (cadr l))) (if (= (cdr b) 3) (caddr x) (cadr x))))
+		     (every value? (list-tail x (cdr b))))))
+	  ((operation? (car x)) (every value? (cdr x)))
+	  (else (every ok? x))))
+  (every value? forms))
+
+;; the turn of the loop named name , whose arguments are variables (of the loop , or assigned nowhere) : (let (($k$ e)) ($loop$ $k$ a ...)) -> ($loop$ e a ...) ; the
+;; other arguments are only made of variables and constants : the order of evaluation does not matter
+(define (direct-turn x name variables)
+  (define (argument? a) (or (memq a variables) (number? a)
+			    (and (list? a) (pair? a) (memq (car a) '(+ - * int:+ int:- int:* flo:+ flo:- flo:*)) (every argument? (cdr a)))))
+  (define (turn x) (direct-turn x name variables))
+  (cond ((not (and (list? x) (pair? x))) x)
+	((and (= (length x) 3) (eq? (car x) 'let) (pair? (cadr x)) (null? (cdr (cadr x)))
+	      (list? (caddr x)) (pair? (caddr x)) (eq? (car (caddr x)) name))
+	 (let* ((v (car (car (cadr x)))) (e (cadr (car (cadr x)))) (call (caddr x)) (args (cdr call)))
+	   (if (and (= 1 (count-symbol v args)) (memq v args) (every argument? args))
+	       (cons name (map (lambda (a) (if (eq? a v) e a)) args))
+	       x)))
+	((and (eq? (car x) 'if) (= (length x) 4)) (list 'if (cadr x) (turn (caddr x)) (turn (cadddr x))))
+	((and (memq (car x) '(let let*)) (>= (length x) 3) (list? (cadr x))) ; the last form of the body
+	 (let ((r (reverse x))) (reverse (cons (turn (car r)) (cdr r)))))
+	(else x)))
+
+(define (direct-loops x)
+  (define (direct x constants) ; constants : the variables of the scope assigned nowhere
+    (cond ((or (not (list? x)) (null? x) (memq (car x) not-walked)) x)
+	  (else
+	   (let* ((x (if (and (>= (length x) 4) (eq? (car x) 'let) (loop-name? (cadr x)))
+			 (append (list-head x 3) (map (lambda (f) (direct-turn f (cadr x) (append (map car (caddr x)) constants))) (list-tail x 3)))
+			 x))
+		  (b (binder x))
+		  (constants (if b
+				 (append (filter (lambda (v) (never-assigned? v (append (map cadr (bindings-after v x)) (list-tail x (cdr b))))) (car b))
+					 constants)
+				 constants))
+		  (x (if b (append (list-head x (cdr b)) (direct-body (car b) (list-tail x (cdr b)) x)) x)))
+	     (map (lambda (y) (direct y constants)) x)))))
+  (direct (without-dead-stores x) '()))
+
 
 ;; In Guile <- and := only assign (in Racket they define a name not yet bound) : an assignment to a name that is
 ;; defined nowhere in the program (nor in Guile , nor in Scheme+) is reported on stderr , the definition is written

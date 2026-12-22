@@ -213,6 +213,28 @@ LOOPS-ON
 (check-both 6 on-again off-then 5)
 (check-equal? 'LOOPS-OFF (string->symbol "LOOPS-OFF")) ; quoted : a datum
 
+;; the end of a loop : its value when one variable is used after it , else assignments (the final pass of the parser)
+LOOPS-OFF
+(define (end-one-off n) {s <+ 0} (while {n > 0} {s := s + n} {n := n - 1}) s)
+(define (end-two-off n) {s <+ 0} (while {n > 0} {s := s + n} {n := n - 1}) (list s n))
+(define (end-lambda-off n) {s <+ 1} {get <+ (lambda () s)} (for ({k <+ 0} {k < n} {k := k + 1}) {s := s * 2}) (list s (get)))
+(define (end-again-off n) {s <+ 0} (for ({k <+ 0} {k < n} {k := k + 1}) {s := s + k}) (for ({k <+ 0} {k < n} {k := k + 1}) {s := s * 2 + 1}) {s := s + 100} s)
+(define (end-inner-off n) {s <+ 0} (for ({i <+ 0} {i < n} {i := i + 1}) {t <+ i} (for ({j <+ 0} {j < i} {j := j + 1}) {t := t + j}) {s := s + t}) s)
+(define (end-same-name-off n) {s <+ 5} (for ({k <+ 0} {k < n} {k := k + 1}) {s := s + k}) (let ((s {s * 2})) (while {n > 0} {s := s + n} {n := n - 1}) s))
+LOOPS-ON
+(define (end-one-on n) {s <+ 0} (while {n > 0} {s := s + n} {n := n - 1}) s)
+(define (end-two-on n) {s <+ 0} (while {n > 0} {s := s + n} {n := n - 1}) (list s n))
+(define (end-lambda-on n) {s <+ 1} {get <+ (lambda () s)} (for ({k <+ 0} {k < n} {k := k + 1}) {s := s * 2}) (list s (get)))
+(define (end-again-on n) {s <+ 0} (for ({k <+ 0} {k < n} {k := k + 1}) {s := s + k}) (for ({k <+ 0} {k < n} {k := k + 1}) {s := s * 2 + 1}) {s := s + 100} s)
+(define (end-inner-on n) {s <+ 0} (for ({i <+ 0} {i < n} {i := i + 1}) {t <+ i} (for ({j <+ 0} {j < i} {j := j + 1}) {t := t + j}) {s := s + t}) s)
+(define (end-same-name-on n) {s <+ 5} (for ({k <+ 0} {k < n} {k := k + 1}) {s := s + k}) (let ((s {s * 2})) (while {n > 0} {s := s + n} {n := n - 1}) s))
+(check-both 15 end-one-on end-one-off 5)
+(check-both '(15 0) end-two-on end-two-off 5)
+(check-both '(32 32) end-lambda-on end-lambda-off 5)
+(check-both 131 end-again-on end-again-off 3)
+(check-both 20 end-inner-on end-inner-off 5)
+(check-both 45 end-same-name-on end-same-name-off 5)
+
 ;; the translation itself
 (define loop-of-k '(define (f n) (<+ k 0) (while (< k n) (:= k (+ k 1))) k))
 (check-equal? (translate-loops loop-of-k #f)

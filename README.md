@@ -74,7 +74,10 @@ keeps the last of two imports of a name) ;</li>
 (begin expression (if #f #f)))</code> ;</li>
 <li>the definitions at the beginning of a body (<code>{x &lt;+ e}</code> , <code>(define x e)</code>) are written as the
 bindings of a let* , when e does not use a name defined after it : Gauche puts a variable of a body in a box , 4 to 5 times
-slower in a loop than a variable of let*.</li>
+slower in a loop than a variable of let* ;</li>
+<li>a loop translated by the type annotation (see below) gives its value , <code>(let ((sum (let $loop$ ... $sum$))) ...)</code> ,
+when only one of its variables is used after it , instead of an assignment at its end : Gauche puts an assigned variable in a
+box , slower.</li>
 </ul>
 <p>Example :</p>
 <pre>
@@ -133,13 +136,13 @@ for Racket , <b>examples/benchmarks/run-benchmarks.sh</b>) , in ms (the median o
 core) , without the annotation and with it (prefix source / infix source) :</p>
 <table>
 <tr><th></th><th>flonums</th><th>product of matrices</th><th>integers (Syracuse)</th><th>trapezoids</th></tr>
-<tr><td>Scheme (without Scheme+)</td><td>3290</td><td>5350</td><td>4290</td><td>1430</td></tr>
-<tr><td>Scheme+ without the annotation</td><td>3660 / 4210</td><td>5590 / 25590</td><td>4430 / 7950</td><td>1450 / 2390</td></tr>
-<tr><td>Scheme+ with the annotation</td><td>3790 / 2990</td><td>5720 / 5690</td><td>4510 / 5070</td><td>1460 / 1600</td></tr>
+<tr><td>Scheme (without Scheme+)</td><td>3200</td><td>5110</td><td>4170</td><td>1370</td></tr>
+<tr><td>Scheme+ without the annotation</td><td>3860 / 4430</td><td>5950 / 22570</td><td>4190 / 7320</td><td>1360 / 2500</td></tr>
+<tr><td>Scheme+ with the annotation</td><td>3890 / 3030</td><td>5650 / 5340</td><td>4210 / 4200</td><td>1360 / 1370</td></tr>
 </table>
 <p>All the versions give the same results. With the annotation a program of Scheme+ runs as fast as the same program written
 in Scheme. Without it , the square brackets ($bracket-apply$ , that finds the type of the container at each access) and the
-variables assigned by the loop for make the product of matrices in infix almost 5 times slower.</p>
+variables assigned by the loop for make the product of matrices in infix more than 4 times slower.</p>
 
 <h3 id="sweet-expressions">Sweet-expressions (SRFI 110)</h3>
 <p>A program can be written with the indentation instead of the parenthesis , as with
@@ -207,7 +210,7 @@ it calls are imported there (caddr from <code>(scheme cxr)</code>).</li>
 </ul>
 
 <h3>Tests</h3>
-<p><b>make test</b> runs the tests of Scheme+ for MIT Scheme translated for Gauche (<b>tests/run-tests.sh</b>) : 786
+<p><b>make test</b> runs the tests of Scheme+ for MIT Scheme translated for Gauche (<b>tests/run-tests.sh</b>) : 798
 checks , all pass ; the checks of the annotation with a library (tests/annotation.sh) and of the place of the errors of
 reading (tests/errors.sh) ; then the test suite of the sweet-expression reader of the
 <a href="https://sourceforge.net/p/readable/code" target="_blank">Readable project</a> (tests/run-sweet-testsuite.scm , 456
